@@ -3,6 +3,7 @@
 import gpiod
 import time
 import sys
+import re
 
 # Configuration for Physical Pin PC5
 # GPIO Line calcs
@@ -21,7 +22,6 @@ BUZZER_LINE_OFFSET = 69  # PC5 GPIO number = (port_id * 32) + pin_number
 
 # Musical notes to frequency
 NOTE_FREQUENCIES = {
-    "S": 0.0, # Silence
     "C3": 130.81, # Do
     "C3#": 138.59, # Do#
     "D3": 146.83, # Re
@@ -59,38 +59,75 @@ NOTE_FREQUENCIES = {
     "A5#": 932.33, # La#
     "B5": 987.77  # Si
 }
+NOTES = ["C3", "C#3", "D3", "D#3", "E3", "F3", "F#3", "G3", "G#3", "A3", "A#3", "B3", "C4", "C#4", "D4", "D#4", "E4", "F4", "F#4", "G4", "G#4", "A4", "A#4", "B4", "C5", "C#5", "D5", "D#5", "E5", "F5", "F#5", "G5", "G#5", "A5", "A#5", "B5", "C6", "C#6", "D6", "D#6", "E6", "F6", "F#6", "G6", "G#6", "A6", "A#6", "B6", "C7", "C#7", "D7", "D#7", "E7", "F7", "F#7", "G7", "G#7", "A7", "A#7", "B7"]
+
+def note_to_index(note: str) -> int:
+    try:
+        return NOTES.index(note)
+    except ValueError:
+        return -1
+
+def note_to_freq(note_index: int) -> float:
+    return 440 * 2 ** ((note_index - 49) / 12)
 
 def load_song(file_path: str) -> list:
-    song = []
     try:
         with open(file_path, 'r') as f:
-            for line in f:
-                note, duration = line.strip().split(' ')
-                song.append((note, float(duration)))
+            line = f.readline()
+            name_and_data = line.split(':')
+            print(f"Loading {name_and_data[0]}")
+            d, o, b = process_rtttl_params(name_and_data[1])
+            print(f"Parsed RTTTL params: d={d}, o={o}, b={b}")
+            notes = process_song(name_and_data[2], d, o, b)
     except Exception as e:
         print(f"Error loading song in {file_path}: {e}")
-    return song
+        sys.exit(1)
+    return notes
+
+def process_rtttl_params(params: str) -> (int,int,int):
+    d_str, o_str, b_str = params.split(",")
+    d = int(d_str.split("=")[1])
+    o = int(o_str.split("=")[1])
+    b = int(b_str.split("=")[1])
+    return d, o, b
+
+def process_song(notes: str, default_d: int, default_o: int, default_b: int) -> list[tuple[int, int]]:
+    # Regex: optional duration, note name with accidental (#/b), optional dot, optional octave
+    pattern = re.compile(r"(\d*)([a-gp][#b]?)(\.?)(\d*)", re.IGNORECASE)
+
+    bps: float = default_b / 60 # Beats per second (quarter notes)
+
+    parsed = []
+    for match in pattern.finditer(notes):
+        duration, note, dotted, octave = match.groups()
+        definitive_duration = int(duration) if duration else int(duration) + int(duration)/2 if dotted else default_d
+        real_octave = octave if octave else str(default_o)
+
+        play_duration: float = bps / definitive_duration
+        parsed.append((
+            play_duration,
+            note_to_freq(note_to_index(note.upper() + real_octave)) if note != "p" else 0,
+        ))
+    return parsed
 
 def play_song(list_notes: list):
     try:
-        for note, duration in list_notes:
-            frequency = NOTE_FREQUENCIES.get(note)
-            if frequency:
-                play_frequency(frequency, duration)
-                time.sleep(0.01) # Small delay between notes to distinguish them
+        for duration, frequency in list_notes:
+            time.sleep(duration) if frequency == 0 else play_frequency(frequency, duration)
+            time.sleep(0.01) # Small delay between notes to distinguish them
     except KeyboardInterrupt:
         print("\nSong playback stopped by user.")
 
 def play_frequency(frequency: float, duration: float):
     period = 1.0 / frequency
-    half_period = period / 2
+    # half_period = period / 2
 
     start_time = time.monotonic()
     while time.monotonic() - start_time < duration:
         buzzer_line.set_value(1)
-        time.sleep(half_period)
+        time.sleep(period)
         buzzer_line.set_value(0)
-        time.sleep(half_period)
+        # time.sleep(half_period)
 
 # Get the GPIO chip and line
 chip = gpiod.Chip(CHIP)
